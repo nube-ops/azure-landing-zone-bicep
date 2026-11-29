@@ -3,7 +3,7 @@
 
 A tenant-scope Azure landing zone built from code and deployed with **no stored credentials**. Bicep creates the management group hierarchy, policy guardrails and subscription associations. Idempotent PowerShell builds the GitHub OIDC trust that the pipeline deploys through. Aligned to the Microsoft Cloud Adoption Framework (CAF) Enterprise-Scale reference architecture.
 
-**Status:** Phases 1–5 implemented and run end to end against a live tenant. Phase 6 is in progress: the resource pipeline is in place and deploys the hub and logs resource groups. The hub VNet is deployed. Spokes, peering and user-defined routes are planned. Firewall and gateways are out of scope (lab cost).
+**Status:** Phases 1–5 implemented and run end to end against a live tenant. Phase 6 is in progress: the resource pipeline is in place and deploys the resource groups and VNets. The hub and the corp and online spoke VNets are defined on a /23 address plan. Peering, NSGs and user-defined routes are planned.
 
 ## At a glance
 
@@ -34,7 +34,7 @@ Tenant Root Group
 │   │  ├─ mg-contoso-us-connectivity
 │   │  │  └─ sub-contoso-us-connectivity (Subscription)
 │   │  │     ├─ rg-net-deploy-prod-cus-01   # Deployer UMI + OIDC (this subscription only)
-│   │  │     └─ rg-net-hub-prod-cus-01      # Hub VNet (NSGs and UDRs planned; no Firewall or gateways)
+│   │  │     └─ rg-net-hub-prod-cus-01      # Hub VNet /23 (peering planned; no Firewall or gateways)
 │   │  ├─ mg-contoso-us-identity
 │   │  │  └─ sub-contoso-us-identity (Subscription)
 │   │  │     ├─ rg-id-deploy-prod-cus-01    # Deployer UMI + OIDC (this subscription only)
@@ -48,11 +48,13 @@ Tenant Root Group
 │      ├─ mg-contoso-us-corp
 │      │  └─ sub-contoso-us-corp (Subscription)
 │      │     ├─ rg-corp-deploy-prod-cus-01    # Deployer UMI + OIDC (this subscription only)
+│      │     ├─ rg-corp-net-prod-cus-01       # Spoke VNet /23 (snet-workload)
 │      │     ├─ rg-corp-workloads-prod-cus-01 # (planned) Line-of-business workloads
 │      │     └─ rg-corp-data-prod-cus-01      # (planned) Databases and persistent storage
 │      └─ mg-contoso-us-online
 │         └─ sub-contoso-us-online (Subscription)
 │            ├─ rg-online-deploy-prod-cus-01  # Deployer UMI + OIDC (this subscription only)
+│            ├─ rg-online-net-prod-cus-01     # Spoke VNet /23
 │            ├─ rg-online-web-prod-cus-01     # (planned) Public web apps and microservices
 │            └─ rg-online-edge-prod-cus-01    # (planned) Public web front end (no paid edge services in the lab)
 ```
@@ -106,7 +108,7 @@ pwsh ./scripts/bootstrap/Initialize-SubscriptionOidc.ps1  # Phase 5: per-subscri
 | 3 | Tenant deployer identity and OIDC trust | `Initialize-TenantOidc.ps1` | Done |
 | 4 | Management groups, subscription associations, policy as code | `deploy-foundation.yml` | Done |
 | 5 | Per-subscription deployer identities and OIDC trust | `Initialize-SubscriptionOidc.ps1` | Done |
-| 6 | Hub and logs resource groups, hub VNet, then spoke peering, NSGs and UDRs | `deploy-resources.yml` | In progress |
+| 6 | Hub and logs resource groups, hub and spoke VNets, then peering, NSGs and UDRs | `deploy-resources.yml` | In progress |
 
 ## Prerequisites
 
@@ -151,7 +153,7 @@ azure-landing-zone-bicep/
 │   ├── management-groups/
 │   ├── governance/
 │   ├── resource-groups/
-│   ├── networking/                     <-- Reusable VNet module
+│   ├── networking/                     <-- vnet.bicep and network-stack.bicep (RG + VNet per workload)
 │   ├── key-vault/                      <-- (planned)
 │   └── naming.bicep                     
 ├── scripts/
@@ -332,12 +334,32 @@ gh workflow run deploy-resources.yml -f mode=deploy     # apply
 ```
 
 * **One job per workload:** a matrix signs in with that workload's own deployer identity (Contributor on its subscription only) and deploys `environments/<env>/<workload>.bicep` at subscription scope. Runs for different subscriptions can run in parallel, and runs for the same subscription never overlap.
-* **Current scope:** `connectivity` and `operations` (the hub and logs resource groups). `corp`, `identity` and `online` are placeholders with no resources yet. Add each to the matrix when it gets some.
+* **Current scope:** `connectivity`, `operations`, `corp` and `online`. `identity` is a placeholder (its address range is reserved). Add a workload to the matrix when it gets resources.
 * **Parameters:** the workflow copies `main.bicepparam.example` to `main.bicepparam` on the runner, and the shared `resolve-config` action reads the primary location and region code with the Bicep compiler. The environment comes from the matrix.
 * **Verify:**
   ```powershell
   foreach ($sub in (az account list --query "[].id" -o tsv)) { az group list --subscription $sub --query "[?contains(name,'-hub-') || contains(name,'-logs-')].name" -o tsv }
   ```
-* **Planned:** spoke VNets with peering, NSGs and route tables. Spoke-to-spoke traffic via the hub needs a UDR with a `VirtualAppliance` next hop, so it stays off until an appliance exists. Azure Firewall, VPN/ER gateways and DNS Private Resolver are deliberately excluded to keep the lab free of hourly charges.
+* **Planned:** hub-to-spoke peering, then spoke-to-spoke routing through the hub. Peering is non-transitive, so each spoke subnet gets a route table whose UDRs send the other spoke's exact /23 to a hub next hop of type `VirtualAppliance`. An ephemeral B1s NVA (`deployNva`, off by default) provides that hop, because UDRs without an appliance would blackhole traffic. Azure Firewall, VPN/ER gateways and DNS Private Resolver are deliberately excluded to keep the lab free of hourly charges.
+
+### Address plan (`workloads.json` is the single source)
+| Workload | CIDR | Role |
+| :--- | :--- | :--- |
+| connectivity | 10.0.0.0/23 | Hub |
+| identity | 10.0.2.0/23 | Reserved (no VNet until a consumer exists) |
+| operations | 10.0.4.0/23 | Reserved (no VNet until a consumer exists) |
+| corp | 10.0.6.0/23 | Spoke |
+| online | 10.0.8.0/23 | Spoke |
+
+Lab supernet: 10.0.0.0/20. Free for growth: 10.0.10.0 to 10.0.15.255.
+
+### Spoke-to-spoke routing (planned)
+
+| Route table | Prefix | Next hop |
+| :--- | :--- | :--- |
+| `rt-corp-net-…` | 10.0.8.0/23 (online) | VirtualAppliance, hub NVA |
+| `rt-online-net-…` | 10.0.6.0/23 (corp) | VirtualAppliance, hub NVA |
+
+Exact /23 prefixes are required: a summary route such as 10.0.0.0/20 loses to the peering system routes (longest prefix match).
 
 Built by Osvaldo Ceballos.
