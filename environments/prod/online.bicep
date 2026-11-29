@@ -1,2 +1,17 @@
-// Placeholder: will be deployed by the planned deploy-resources.yml once this workload has resources.
 targetScope = 'subscription'
+
+param location string = deployment().location
+param environment string
+param regionCode string
+
+module spoke '../../modules/networking/network-stack.bicep' = {
+  name: 'deploy-online-network'
+  params: {
+    workloads: loadJsonContent('workloads.json').workloads
+    workload: 'online'
+    purpose: 'net'
+    environment: environment
+    regionCode: regionCode
+    location: location
+  }
+}
