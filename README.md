@@ -3,7 +3,7 @@
 
 A tenant-scope Azure landing zone built from code and deployed with **no stored credentials**. Bicep creates the management group hierarchy, policy guardrails and subscription associations. Idempotent PowerShell builds the GitHub OIDC trust that the pipeline deploys through. Aligned to the Microsoft Cloud Adoption Framework (CAF) Enterprise-Scale reference architecture.
 
-**Status:** Phases 1–5 implemented and run end to end against a live tenant. Phase 6 is in progress: the resource pipeline is in place and deploys the resource groups and VNets. The hub and the corp and online spoke VNets are defined on a /23 address plan. Peering, NSGs and user-defined routes are planned.
+**Status:** Phases 1–5 implemented and run end to end against a live tenant. Phase 6 is in progress: the resource pipeline is in place and deploys the resource groups and VNets. The hub and the corp and online spoke VNets are defined on a /23 address plan and peered hub-to-spoke. NSGs and user-defined routes are planned.
 
 ## At a glance
 
@@ -38,7 +38,7 @@ Tenant Root Group
 │   │  ├─ mg-contoso-us-identity
 │   │  │  └─ sub-contoso-us-identity (Subscription)
 │   │  │     ├─ rg-id-deploy-prod-cus-01    # Deployer UMI + OIDC (this subscription only)
-│   │  │     └─ rg-id-core-prod-cus-01      # (planned) Domain controllers, directory sync
+│   │  │     └─ rg-id-core-prod-cus-01      # (planned) Entra team groups and RBAC (no domain controllers in the lab)
 │   │  └─ mg-contoso-us-operations
 │   │     └─ sub-contoso-us-operations (Subscription)
 │   │        ├─ rg-ops-tenant-prod-cus-01   # Tenant-root deployer UMI (restricted access)
@@ -77,13 +77,14 @@ Resource names follow `<type>-<domain>-<purpose>-<env>-<region>-<nn>`, defined o
 * **Log hygiene:** `Sync-Subscriptions.ps1` logs workload and subscription names, not IDs. The two `Initialize-*Oidc.ps1` scripts print the target subscription, client and principal IDs so the result can be audited, so redact their output before sharing it.
 * **Least privilege, with documented trade-offs:**
   * The tenant deployer holds Contributor, Resource Policy Contributor and User Access Administrator at `/`, because it creates management groups, policy and RBAC at tenant scope.
-  * Each subscription deployer holds Contributor on its own subscription only.
+  * Each subscription deployer holds Contributor on its own subscription only. The hub deployer also holds Network Contributor on each spoke subscription, because it creates both sides of every peering.
   * Trust is scoped to one repository and the `main` branch, and the deploy job runs only on manual dispatch.
 * **Known limits and next hardening steps:**
   * Replace Contributor at `/` with a custom role limited to the required actions.
   * Add a condition to User Access Administrator so it can assign only approved roles.
   * Secrets are repository-level and the credential subject is branch-based, so any workflow on `main` can use any deployer. Environment-scoped credentials would narrow this.
   * Policy assignment identities (including the benchmark) hold no roles yet, so `Modify` and `DeployIfNotExists` remediation is inactive. Grant roles when enforcement is enabled.
+  * The hub deployer's Network Contributor is subscription-wide on each spoke. Scoping it to the network resource group would narrow it, at the cost of ordering the role assignment after the resource group exists.
 
 ## Quick start
 
@@ -108,7 +109,7 @@ pwsh ./scripts/bootstrap/Initialize-SubscriptionOidc.ps1  # Phase 5: per-subscri
 | 3 | Tenant deployer identity and OIDC trust | `Initialize-TenantOidc.ps1` | Done |
 | 4 | Management groups, subscription associations, policy as code | `deploy-foundation.yml` | Done |
 | 5 | Per-subscription deployer identities and OIDC trust | `Initialize-SubscriptionOidc.ps1` | Done |
-| 6 | Hub and logs resource groups, hub and spoke VNets, then peering, NSGs and UDRs | `deploy-resources.yml` | In progress |
+| 6 | Hub and logs resource groups, hub and spoke VNets, hub-spoke peering, then NSGs and UDRs | `deploy-resources.yml` | In progress |
 
 ## Prerequisites
 
@@ -131,6 +132,7 @@ azure-landing-zone-bicep/
 │
 ├── .github/
 │   ├── actions/                         
+│   │   ├── deploy-workload              <-- Composite action: sign in as the deployer, run what-if or deploy
 │   │   ├── setup-bicep                  <-- Composite action: Bicep install with retry
 │   │   └── resolve-config               <-- Composite action: primary location and region code from main.bicepparam
 │   ├── dependabot.yml                   <-- Weekly GitHub Actions version updates
@@ -153,7 +155,7 @@ azure-landing-zone-bicep/
 │   ├── management-groups/
 │   ├── governance/
 │   ├── resource-groups/
-│   ├── networking/                     <-- vnet.bicep and network-stack.bicep (RG + VNet per workload)
+│   ├── networking/                     <-- vnet, network-stack (RG + VNet per workload) and peering modules
 │   ├── key-vault/                      <-- (planned)
 │   └── naming.bicep                     
 ├── scripts/
@@ -167,6 +169,7 @@ azure-landing-zone-bicep/
 │   │   ├── Private/                     <-- Internal helpers (not exported)
 │   │   └── Public/                      <-- Preflight checks, naming, identity, RBAC, GitHub secrets
 │   └── tools/Update-ReadmePrerequisites.ps1
+├── .gitattributes
 ├── .gitignore
 └── README.md
 ```
@@ -317,7 +320,7 @@ Per workload, idempotently:
 * **Gates first:** tooling, parameter file, `workloads.json` against its schema, Azure and GitHub sessions, then per subscription: enabled, in your tenant, and able to write role assignments.
 * **Registers providers:** `Microsoft.Resources` and `Microsoft.ManagedIdentity` are registered only if needed, because a subscription never used with Azure Resource Manager has them unregistered.
 * **Provisions:** resource group `rg-<domain>-deploy-<env>-<region>-01` with tags from `workloads.json`, user-assigned managed identity `id-<domain>-deploy-<env>-<region>-01`, and the GitHub OIDC credential.
-* **Assigns least privilege:** Contributor on that subscription only, not at `/`.
+* **Assigns least privilege:** Contributor on that subscription only, not at `/`. The hub (`network.role: hub`) also gets Network Contributor on each spoke subscription.
 * **Publishes CI secrets:** one `<WORKLOAD>_CLIENT_ID` secret per workload (for example `CORP_CLIENT_ID`).
 
 The operations subscription ends up with two identities: the tenant deployer from Phase 3 (`rg-ops-tenant-...`) and its own subscription deployer (`rg-ops-deploy-...`).
@@ -333,14 +336,14 @@ gh workflow run deploy-resources.yml -f mode=what-if    # preview
 gh workflow run deploy-resources.yml -f mode=deploy     # apply
 ```
 
-* **One job per workload:** a matrix signs in with that workload's own deployer identity (Contributor on its subscription only) and deploys `environments/<env>/<workload>.bicep` at subscription scope. Runs for different subscriptions can run in parallel, and runs for the same subscription never overlap.
+* **Spokes first, then the hub:** a matrix job per spoke signs in with that workload's own deployer identity and deploys `environments/<env>/<workload>.bicep` at subscription scope. The hub job then runs, deploys its VNet and both sides of each peering, and receives the spoke subscription IDs from the workflow. Runs for the same subscription never overlap.
 * **Current scope:** `connectivity`, `operations`, `corp` and `online`. `identity` is a placeholder (its address range is reserved). Add a workload to the matrix when it gets resources.
 * **Parameters:** the workflow copies `main.bicepparam.example` to `main.bicepparam` on the runner, and the shared `resolve-config` action reads the primary location and region code with the Bicep compiler. The environment comes from the matrix.
 * **Verify:**
   ```powershell
   foreach ($sub in (az account list --query "[].id" -o tsv)) { az group list --subscription $sub --query "[?contains(name,'-hub-') || contains(name,'-logs-')].name" -o tsv }
   ```
-* **Planned:** hub-to-spoke peering, then spoke-to-spoke routing through the hub. Peering is non-transitive, so each spoke subnet gets a route table whose UDRs send the other spoke's exact /23 to a hub next hop of type `VirtualAppliance`. An ephemeral B1s NVA (`deployNva`, off by default) provides that hop, because UDRs without an appliance would blackhole traffic. Azure Firewall, VPN/ER gateways and DNS Private Resolver are deliberately excluded to keep the lab free of hourly charges.
+* **Planned:** spoke-to-spoke routing through the hub (peering is done but non-transitive). Peering is non-transitive, so each spoke subnet gets a route table whose UDRs send the other spoke's exact /23 to a hub next hop of type `VirtualAppliance`. An ephemeral B1s NVA (`deployNva`, off by default) provides that hop, because UDRs without an appliance would blackhole traffic. Azure Firewall, VPN/ER gateways and DNS Private Resolver are deliberately excluded to keep the lab free of hourly charges.
 
 ### Address plan (`workloads.json` is the single source)
 | Workload | CIDR | Role |
