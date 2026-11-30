@@ -50,6 +50,14 @@ if ($unknown) {
     throw "Unknown workload(s): $($unknown -join ', '). Available: $($config.Subscriptions.Keys -join ', ')."
 }
 
+# The hub deployer owns both sides of each peering, so it needs Network Contributor on every spoke subscription.
+$networkRole = @{}
+foreach ($w in $config.Subscriptions.Keys) {
+    $networkRole[$w] = (Get-WorkloadConfig -Path $WorkloadsPath -Workload $w -Environment $Environment).NetworkRole
+}
+$spokeScopes = @($networkRole.Keys | Where-Object { $networkRole[$_] -eq 'spoke' } | Sort-Object |
+    ForEach-Object { "/subscriptions/$($config.Subscriptions[$_])" })
+
 # Plan: one row per workload; resolved before any write so bad config fails early.
 $plan = @(foreach ($w in $targets) {
     $wl   = Get-WorkloadConfig -Path $WorkloadsPath -Workload $w -Environment $Environment
@@ -62,6 +70,7 @@ $plan = @(foreach ($w in $targets) {
         Tags              = $wl.Tags
         ResourceGroupName = Get-ResourceName -Type rg @name
         IdentityName      = Get-ResourceName -Type id @name
+        PeerScopes        = @(if ($networkRole[$w] -eq 'hub') { $spokeScopes })
     }
 })
 
@@ -75,6 +84,7 @@ Assert-Preflight @(
         @(
             Test-TargetSubscription     -SubscriptionId $p.SubscriptionId -TenantId $tenantId
             Test-CanWriteRoleAssignment -Scope $p.Scope
+            foreach ($s in $p.PeerScopes) { Test-CanWriteRoleAssignment -Scope $s }
         ) | ForEach-Object { $_.Group = "$($p.Workload) ($($p.SubscriptionId))"; $_ }
     }
 ) -Title 'AZURE TARGET & RBAC PREFLIGHT'
@@ -98,8 +108,10 @@ foreach ($p in $plan) {
         -Tags              $p.Tags `
         -Repository        $repo `
         -Branch            $GitHubBranch `
-        -RoleAssignment    @($deployerRoles | ForEach-Object { @{ Role = $_; Scope = $p.Scope } })
-
+        -RoleAssignment    @(
+            @($deployerRoles | ForEach-Object { @{ Role = $_; Scope = $p.Scope } })
+            @($p.PeerScopes  | ForEach-Object { @{ Role = 'Network Contributor'; Scope = $_ } })
+        )
     Set-GitHubSecret -Repository $repo.Slug -Name (Get-WorkloadSecretName -Workload $p.Workload -Kind ClientId) -Value $deployer.ClientId
 
     Show-DeployerIdentity -Identity $deployer

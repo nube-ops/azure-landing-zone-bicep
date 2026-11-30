@@ -21,5 +21,5 @@ function Get-WorkloadConfig {
     $tags = [ordered]@{ Owner = $entry.team.name; Environment = $Environment; Domain = $Workload }
     foreach ($key in $entry.tags.Keys) { $tags[$key] = $entry.tags[$key] }
 
-    [pscustomobject]@{ Workload = $Workload; Domain = $entry.domain; Tags = $tags }
+    [pscustomobject]@{ Workload = $Workload; Domain = $entry.domain; Tags = $tags; NetworkRole = $entry.network.role }
 }
