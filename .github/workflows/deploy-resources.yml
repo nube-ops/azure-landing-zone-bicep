@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  deploy:
+  spokes:
     name: ${{ matrix.workload }} ${{ inputs.mode }} (${{ matrix.environment }})
     runs-on: ubuntu-latest
 
@@ -33,54 +33,49 @@ jobs:
       fail-fast: false
       matrix:
         environment: [prod]
-        workload: [connectivity, operations, corp, online]
+        workload: [operations, corp, online]
 
     permissions:
       id-token: write
       contents: read
-    env:
-      ENV_DIR: environments/${{ matrix.environment }}
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup-bicep
-
-      - name: Generate parameter file from template
-        run: cp "$ENV_DIR/main.bicepparam.example" "$ENV_DIR/main.bicepparam"
-
-      - name: Resolve deployment settings
-        id: cfg
-        uses: ./.github/actions/resolve-config
+      - uses: ./.github/actions/deploy-workload
         with:
-          param-file: ${{ env.ENV_DIR }}/main.bicepparam
-
-      - name: Authenticate to Azure via OIDC (${{ matrix.workload }} deployer)
-        uses: azure/login@v3
-        with:
+          workload: ${{ matrix.workload }}
+          environment: ${{ matrix.environment }}
+          mode: ${{ inputs.mode }}
           client-id: ${{ secrets[format('{0}_CLIENT_ID', matrix.workload)] }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets[format('{0}_SUB_ID', matrix.workload)] }}
 
-      - name: ${{ matrix.workload }} ${{ inputs.mode }}
-        env:
-          MODE: ${{ inputs.mode }}
-          WORKLOAD: ${{ matrix.workload }}
-          ENVIRONMENT: ${{ matrix.environment }}
-          LOCATION: ${{ steps.cfg.outputs.location }}
-          REGION_CODE: ${{ steps.cfg.outputs.region_code }}
-        run: |
-          # Same arguments for both modes: only the verb differs (DRY).
-          args=(
-            --location "$LOCATION"
-            --template-file "$ENV_DIR/$WORKLOAD.bicep"
-            --parameters environment="$ENVIRONMENT" regionCode="$REGION_CODE"
-          )
-
-          if [ "$MODE" = "deploy" ]; then
-            # Print only the state: full output includes identifiers, and public run logs are public.
-            az deployment sub create "${args[@]}" --query properties.provisioningState --output tsv
-          else
-            az deployment sub what-if "${args[@]}"
-          fi
+  # The hub peers with the spoke VNets, so it runs after they exist.
+  hub:
+    name: connectivity ${{ inputs.mode }} (${{ matrix.environment }})
+    needs: spokes
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-resources-${{ matrix.environment }}-connectivity
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [prod]
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - uses: ./.github/actions/deploy-workload
+        with:
+          workload: connectivity
+          environment: ${{ matrix.environment }}
+          mode: ${{ inputs.mode }}
+          client-id: ${{ secrets.CONNECTIVITY_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.CONNECTIVITY_SUB_ID }}
+          # Add a line here when a spoke (network.role: spoke) is added.
+          spoke-subscription-ids: >-
+            {"corp":"${{ secrets.CORP_SUB_ID }}","online":"${{ secrets.ONLINE_SUB_ID }}"}

@@ -1,0 +1,73 @@
+name: Deploy workload
+description: Signs in as a workload's deployer identity, then runs a subscription-scope what-if or deployment.
+inputs:
+  workload:
+    description: Workload name; selects environments/<environment>/<workload>.bicep.
+    required: true
+  environment:
+    description: Environment folder under environments/.
+    required: true
+  mode:
+    description: what-if or deploy.
+    required: true
+  client-id:
+    description: Client ID of the workload deployer identity.
+    required: true
+  tenant-id:
+    description: Entra tenant ID.
+    required: true
+  subscription-id:
+    description: Subscription ID of the workload.
+    required: true
+  spoke-subscription-ids:
+    description: JSON map of spoke workload to subscription ID (only the hub template reads it).
+    default: '{}'
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-bicep
+
+    - name: Generate parameter file from template
+      shell: bash
+      env:
+        ENV_DIR: environments/${{ inputs.environment }}
+      run: cp "$ENV_DIR/main.bicepparam.example" "$ENV_DIR/main.bicepparam"
+
+    - name: Resolve deployment settings
+      id: cfg
+      uses: ./.github/actions/resolve-config
+      with:
+        param-file: environments/${{ inputs.environment }}/main.bicepparam
+
+    - name: Authenticate to Azure via OIDC (${{ inputs.workload }} deployer)
+      uses: azure/login@v3
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+
+    - name: ${{ inputs.workload }} ${{ inputs.mode }}
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        TEMPLATE: environments/${{ inputs.environment }}/${{ inputs.workload }}.bicep
+        ENVIRONMENT: ${{ inputs.environment }}
+        LOCATION: ${{ steps.cfg.outputs.location }}
+        REGION_CODE: ${{ steps.cfg.outputs.region_code }}
+        SPOKE_SUBSCRIPTION_IDS: ${{ inputs.spoke-subscription-ids }}
+      run: |
+        # Same arguments for both modes: only the verb differs (DRY).
+        args=(--location "$LOCATION" --template-file "$TEMPLATE"
+              --parameters environment="$ENVIRONMENT" regionCode="$REGION_CODE")
+
+        # Only a template that declares spokeSubscriptionIds (the hub) receives the spoke IDs.
+        if grep -q '^param spokeSubscriptionIds' "$TEMPLATE"; then
+          args+=(--parameters spokeSubscriptionIds="$SPOKE_SUBSCRIPTION_IDS")
+        fi
+
+        if [ "$MODE" = "deploy" ]; then
+          # Print only the state: full output includes identifiers, and public run logs are public.
+          az deployment sub create "${args[@]}" --query properties.provisioningState --output tsv
+        else
+          az deployment sub what-if "${args[@]}"
+        fi
