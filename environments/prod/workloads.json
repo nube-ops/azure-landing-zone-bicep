@@ -5,27 +5,27 @@
     "connectivity": {
       "domain": "net", "team": { "name": "Networking", "slug": "net-platform", "role": "Reader" },
       "tags": { "CostCenter": "CC-1000" },
-      "network": { "addressPrefix": "10.0.0.0/23" }
+      "network": { "addressPrefix": "10.0.0.0/23", "role": "hub" }
     },
     "operations": {
       "domain": "ops", "team": { "name": "Cloud Operations", "slug": "ops-platform", "role": "Reader" },
       "tags": { "CostCenter": "CC-2000" },
-      "network": { "addressPrefix": "10.0.4.0/23" }
+      "network": { "addressPrefix": "10.0.4.0/23", "role": "reserved" }
     },
     "identity": {
       "domain": "id", "team": { "name": "Identity Core", "slug": "id-platform", "role": "Reader" },
       "tags": { "CostCenter": "CC-3000" },
-      "network": { "addressPrefix": "10.0.2.0/23" }
+      "network": { "addressPrefix": "10.0.2.0/23", "role": "reserved" }
     },
     "corp": {
       "domain": "corp", "team": { "name": "Corporate Data", "slug": "corp-platform", "role": "Reader" },
       "tags": { "CostCenter": "CC-4000" }, 
-      "network": { "addressPrefix": "10.0.6.0/23", "subnets": [{ "name": "snet-workload", "addressPrefix": "10.0.6.0/24" }] }
+      "network": { "addressPrefix": "10.0.6.0/23", "role": "spoke", "subnets": [{ "name": "snet-workload", "addressPrefix": "10.0.6.0/24" }] }
     },
     "online": {
       "domain": "online", "team": { "name": "Public Applications", "slug": "online-platform", "role": "Reader" },
       "tags": { "CostCenter": "CC-5000" },
-      "network": { "addressPrefix": "10.0.8.0/23" }
+      "network": { "addressPrefix": "10.0.8.0/23", "role": "spoke" }
     }
   }
 }
