@@ -43,7 +43,7 @@ Assert-Preflight @(
     Test-SubscriptionIdFormat -Workload $bootstrapWorkload -SubscriptionId $subscriptionId
 ) -Title 'CONFIGURATION PREFLIGHT'
 
-$requiredProviders = @('Microsoft.Resources', 'Microsoft.ManagedIdentity')
+$requiredProviders = Get-RequiredProvider
 $name     = @{ Domain = $wl.Domain; Purpose = 'tenant'; Environment = $Environment; RegionCode = $config.PrimaryRegionCode }
 $rgName   = Get-ResourceName -Type rg @name
 $identity = Get-ResourceName -Type id @name

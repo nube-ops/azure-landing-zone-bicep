@@ -250,7 +250,7 @@ What `Initialize-TenantOidc.ps1` does:
 
 * **Reads configuration once, through the Bicep compiler:** `Get-BicepParamConfig` compiles `main.bicepparam` with `az bicep build-params` and reads the resulting JSON, so there is no regex parsing. It derives the primary location, region code and subscription map. The bootstrap workload and its tags come from `workloads.json`.
 * **Gates in stages:** Environment and access first (tooling, parameter file, `workloads.json` against its schema, Azure and GitHub sessions, repository admin). Then configuration (the bootstrap subscription ID is a real GUID). Then the Azure target (subscription enabled and in your tenant, a role at `/` that can write role assignments).
-* **Registers providers:** `Microsoft.Resources` and `Microsoft.ManagedIdentity` are registered in the bootstrap subscription only if needed.
+* **Registers providers:** the list from `Get-RequiredProvider` (`Microsoft.Resources`, `Microsoft.ManagedIdentity`, `Microsoft.Web`) is registered in the bootstrap subscription only if needed.
 * **Provisions idempotently** (get-or-create, no duplicates on re-run):
   1. Resource group `rg-<domain>-tenant-<env>-<region>-01` in the bootstrap subscription, with tags from `workloads.json`.
   2. User-assigned managed identity `id-<domain>-tenant-<env>-<region>-01`.
@@ -318,7 +318,7 @@ pwsh ./scripts/bootstrap/Initialize-SubscriptionOidc.ps1 -Workload corp,online  
 
 Per workload, idempotently:
 * **Gates first:** tooling, parameter file, `workloads.json` against its schema, Azure and GitHub sessions, then per subscription: enabled, in your tenant, and able to write role assignments.
-* **Registers providers:** `Microsoft.Resources` and `Microsoft.ManagedIdentity` are registered only if needed, because a subscription never used with Azure Resource Manager has them unregistered.
+* **Registers providers:** the list from `Get-RequiredProvider` is registered only if needed, because a subscription never used with the service has them unregistered.
 * **Provisions:** resource group `rg-<domain>-deploy-<env>-<region>-01` with tags from `workloads.json`, user-assigned managed identity `id-<domain>-deploy-<env>-<region>-01`, and the GitHub OIDC credential.
 * **Assigns least privilege:** Contributor on that subscription only, not at `/`. The hub (`network.role: hub`) also gets Network Contributor on each spoke subscription.
 * **Publishes CI secrets:** one `<WORKLOAD>_CLIENT_ID` secret per workload (for example `CORP_CLIENT_ID`).

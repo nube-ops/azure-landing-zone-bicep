@@ -28,7 +28,7 @@ Import-Module (Join-Path $PSScriptRoot '../LandingZone.Bootstrap') -Force
 
 # Single place that defines what a subscription deployer may do (scope: its own subscription).
 $deployerRoles = @('Contributor')
-$requiredProviders = @('Microsoft.Resources', 'Microsoft.ManagedIdentity')
+$requiredProviders = Get-RequiredProvider
 
 # --- Stage 1: environment gate ---
 Assert-Preflight @(
